@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Glide Logs
+Name[uk]=Журнали Glide
+GenericName=System & Compositor Logs
+GenericName[uk]=Журнали системи та композитора
+Comment=Inspect live Glide compositor logs, crash bundles, and log retention settings
+Comment[uk]=Перегляд журналів композитора Glide, звітів про збої та параметрів зберігання
+Exec=glide-logs
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Utility;Monitor;
+Keywords=logs;journal;crash;debug;gpu;drm;glide;журнали;збій;діагностика;
+StartupNotify=true
+StartupWMClass=glide-logs

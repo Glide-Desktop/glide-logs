@@ -1,0 +1,7 @@
+/target
+/dist
+/.cargo/
+*.pkg.tar.*
+.vscode/
+.idea/
+.env

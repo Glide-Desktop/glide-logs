@@ -1,0 +1,59 @@
+[workspace]
+resolver = "3"
+members = ["crates/glide-logs"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/Glide-Desktop/glide-logs"
+
+[profile.release]
+debug = "line-tables-only"
+lto = "thin"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[workspace.dependencies]
+glide-app = { git = "https://github.com/Glide-Desktop/glide-libs", tag = "v0.1.0" }
+glide-config = { git = "https://github.com/Glide-Desktop/glide-libs", tag = "v0.1.0" }
+glide-log-ipc = { git = "https://github.com/Glide-Desktop/glide-shell", tag = "v0.1.6" }
+glide-sdk = { git = "https://github.com/Glide-Desktop/glide-libs", tag = "v0.1.0" }
+iced = { version = "0.14.0", default-features = false, features = [
+    "wgpu",
+    "tiny-skia",
+    "crisp",
+    "wayland",
+    "tokio",
+    "svg",
+    "image",
+    "web-colors",
+    "advanced",
+] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+
+[workspace.lints.rust]
+future_incompatible = { level = "warn", priority = -1 }
+nonstandard_style = { level = "deny", priority = -1 }
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = 10 }
+redundant_clone = { level = "deny", priority = 9 }
+manual_while_let_some = { level = "deny", priority = 4 }
+pedantic = { level = "warn", priority = 3 }
+missing_errors_doc = { level = "allow", priority = 4 }
+missing_panics_doc = { level = "allow", priority = 4 }
+cast_possible_truncation = { level = "allow", priority = 4 }
+cast_precision_loss = { level = "allow", priority = 4 }
+cast_sign_loss = { level = "allow", priority = 4 }
+cast_possible_wrap = { level = "allow", priority = 4 }
+cast_lossless = { level = "allow", priority = 4 }
+float_cmp = { level = "allow", priority = 4 }
