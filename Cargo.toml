@@ -20,10 +20,10 @@ debug = "line-tables-only"
 debug = false
 
 [workspace.dependencies]
-glide-app = { git = "https://github.com/Glide-Desktop/glide-libs", tag = "v0.1.0" }
-glide-config = { git = "https://github.com/Glide-Desktop/glide-libs", tag = "v0.1.0" }
+glide-app = { git = "https://github.com/Glide-Desktop/glide-libs", tag = "v0.1.1" }
+glide-config = { git = "https://github.com/Glide-Desktop/glide-libs", tag = "v0.1.1" }
 glide-log-ipc = { git = "https://github.com/Glide-Desktop/glide-shell", tag = "v0.1.6" }
-glide-sdk = { git = "https://github.com/Glide-Desktop/glide-libs", tag = "v0.1.0" }
+glide-sdk = { git = "https://github.com/Glide-Desktop/glide-libs", tag = "v0.1.1" }
 iced = { version = "0.14.0", default-features = false, features = [
     "wgpu",
     "tiny-skia",
