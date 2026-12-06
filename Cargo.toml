@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/glide-logs"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.96"
 license = "GPL-3.0-or-later"
@@ -20,10 +20,10 @@ debug = "line-tables-only"
 debug = false
 
 [workspace.dependencies]
-glide-app = { git = "https://github.com/Glide-Desktop/glide-libs", tag = "v0.1.1" }
-glide-config = { git = "https://github.com/Glide-Desktop/glide-libs", tag = "v0.1.1" }
+glide-app = { git = "https://github.com/Glide-Desktop/glide-libs", tag = "v0.1.2" }
+glide-config = { git = "https://github.com/Glide-Desktop/glide-libs", tag = "v0.1.2" }
 glide-log-ipc = { git = "https://github.com/Glide-Desktop/glide-shell", tag = "v0.1.6" }
-glide-sdk = { git = "https://github.com/Glide-Desktop/glide-libs", tag = "v0.1.1" }
+glide-sdk = { git = "https://github.com/Glide-Desktop/glide-libs", tag = "v0.1.2" }
 iced = { version = "0.14.0", default-features = false, features = [
     "wgpu",
     "tiny-skia",
