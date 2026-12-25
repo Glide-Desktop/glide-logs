@@ -36,10 +36,8 @@ fn first_nonempty_subdir(base: &Path) -> Option<PathBuf> {
 
 #[must_use]
 pub fn sanitize_name(name: &str) -> String {
-    let clean: String = name
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
-        .collect();
+    let clean: String =
+        name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' }).collect();
     let trimmed = clean.trim_matches(['.', '_']);
     if trimmed.is_empty() { String::from("crash-bundle") } else { trimmed.to_string() }
 }
@@ -126,9 +124,8 @@ pub fn export_bundle(
         }
         target_dir
     } else if source_path.is_file() {
-        let file_name = source_path
-            .file_name()
-            .map_or_else(|| format!("{safe_id}.tar.gz"), |n| n.to_string_lossy().into_owned());
+        let file_name =
+            source_path.file_name().map_or_else(|| format!("{safe_id}.tar.gz"), |n| n.to_string_lossy().into_owned());
         let dst = unique_dest(dest_parent, &file_name);
         bytes_copied +=
             copy_file_synced(source_path, &dst).map_err(|err| format!("failed to copy bundle archive: {err}"))?;

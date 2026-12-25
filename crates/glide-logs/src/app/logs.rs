@@ -50,14 +50,12 @@ impl LogsApp {
             StreamEvent::Disconnected => {
                 self.daemon_connected = false;
             }
-            StreamEvent::Entry(entry) => {
+            StreamEvent::Entries(entries) => {
                 self.daemon_connected = true;
-                if self.entries.len() >= MAX_LIVE_ENTRIES {
-                    let drop = self.entries.len() + 1 - MAX_LIVE_ENTRIES;
-                    self.entries.drain(..drop);
-                    self.selected_entry = self.selected_entry.and_then(|idx| idx.checked_sub(drop));
-                }
-                self.entries.push(entry);
+                self.entries.extend(entries);
+                let excess = self.entries.len().saturating_sub(MAX_LIVE_ENTRIES);
+                self.entries.drain(..excess);
+                self.selected_entry = self.selected_entry.and_then(|idx| idx.checked_sub(excess));
                 if self.live_follow && self.tab == Tab::Logs {
                     return iced::widget::operation::snap_to_end(self.log_scroll_id.clone());
                 }

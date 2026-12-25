@@ -1,18 +1,21 @@
-use std::io::{BufReader, Write};
+use std::io::{BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use glide_log_ipc::{LogEntry, LogQuery, LogRequest, LogResponse, read_line_capped, socket_path};
+use iced::futures::channel::mpsc::Sender;
 use iced::futures::{SinkExt, Stream};
 
 const STREAM_POLL_TIMEOUT: Duration = Duration::from_secs(1);
+/// Every batch rebuilds the list on screen, so entries are gathered for this long first.
+const BATCH_TIME: Duration = Duration::from_millis(100);
 const RECONNECT_DELAY: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone)]
 pub enum StreamEvent {
     Connected,
     Disconnected,
-    Entry(LogEntry),
+    Entries(Vec<LogEntry>),
 }
 
 pub fn stream_logs() -> impl Stream<Item = StreamEvent> {
@@ -35,7 +38,7 @@ pub fn stream_logs() -> impl Stream<Item = StreamEvent> {
     })
 }
 
-fn pump_tail(sender: &mut iced::futures::channel::mpsc::Sender<StreamEvent>) -> bool {
+fn pump_tail(sender: &mut Sender<StreamEvent>) -> bool {
     let Some(path) = socket_path().filter(|p| p.exists()) else {
         return false;
     };
@@ -68,28 +71,82 @@ fn pump_tail(sender: &mut iced::futures::channel::mpsc::Sender<StreamEvent>) -> 
     if sender.try_send(StreamEvent::Connected).is_err() && sender.is_closed() {
         return true;
     }
-    if reader.get_ref().set_read_timeout(Some(STREAM_POLL_TIMEOUT)).is_err() {
-        return true;
-    }
+    pump_entries(sender, reader);
+    true
+}
 
+fn pump_entries(sender: &mut Sender<StreamEvent>, mut reader: BufReader<UnixStream>) {
+    let mut line = String::new();
+    let mut batch = Vec::new();
+    let mut flushed = Instant::now();
     loop {
-        line.clear();
+        if !batch.is_empty() && flushed.elapsed() >= BATCH_TIME {
+            flushed = Instant::now();
+            match sender.try_send(StreamEvent::Entries(std::mem::take(&mut batch))) {
+                // The window is behind: keep the entries for the next batch.
+                Err(err) if err.is_full() => {
+                    if let StreamEvent::Entries(entries) = err.into_inner() {
+                        batch = entries;
+                    }
+                }
+                Err(_) => return,
+                Ok(()) => {}
+            }
+        }
+        let wait = if batch.is_empty() { STREAM_POLL_TIMEOUT } else { BATCH_TIME };
+        if reader.get_ref().set_read_timeout(Some(wait)).is_err() {
+            return;
+        }
         match read_line_capped(&mut reader, &mut line) {
-            Ok(0) => return true,
+            Ok(0) => {
+                if !batch.is_empty() {
+                    let _ = sender.try_send(StreamEvent::Entries(batch));
+                }
+                return;
+            }
             Ok(_) => {}
-            Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+            // What was read of an unfinished line stays in `line`.
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                 if sender.is_closed() {
-                    return true;
+                    return;
                 }
                 continue;
             }
-            Err(_) => return true,
+            Err(_) => return,
         }
-        if let Ok(LogResponse::Entry { entry }) = serde_json::from_str::<LogResponse>(line.trim())
-            && sender.try_send(StreamEvent::Entry(entry)).is_err()
-            && sender.is_closed()
-        {
-            return true;
+        if let Ok(LogResponse::Entry { entry }) = serde_json::from_str::<LogResponse>(line.trim()) {
+            batch.push(entry);
         }
+        line.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_burst_arrives_as_batches_and_an_unfinished_line_is_not_lost() {
+        let line = |message: &str| {
+            let raw =
+                format!(r#"{{"ts_ms":0,"ts_iso":"","source":"","level":"INFO","target":"","message":"{message}"}}"#);
+            let entry: LogEntry = serde_json::from_str(&raw).unwrap();
+            serde_json::to_string(&LogResponse::Entry { entry }).unwrap() + "\n"
+        };
+        let (mut daemon, window) = UnixStream::pair().unwrap();
+        let (mut sender, mut events) = iced::futures::channel::mpsc::channel(8);
+        let pump = std::thread::spawn(move || pump_entries(&mut sender, BufReader::new(window)));
+        let last = line("last");
+        let (head, tail) = last.split_at(10);
+        daemon.write_all((line("one") + &line("two") + head).as_bytes()).unwrap();
+        std::thread::sleep(BATCH_TIME * 3);
+        daemon.write_all(tail.as_bytes()).unwrap();
+        drop(daemon);
+        pump.join().unwrap();
+        let mut batches = Vec::new();
+        while let Ok(StreamEvent::Entries(entries)) = events.try_recv() {
+            batches.push(entries.into_iter().map(|entry| entry.message).collect::<Vec<_>>());
+        }
+        assert_eq!(batches, [vec!["one", "two"], vec!["last"]]);
     }
 }
