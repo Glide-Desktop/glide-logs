@@ -5,7 +5,7 @@ mod retention;
 use std::path::PathBuf;
 
 use glide_log_ipc::{
-    CrashBundleDetail, CrashBundleSummary, LogEntry, LogLevel, RetentionConfig, SessionInfo, StorageStats,
+    CrashBundleDetail, CrashBundleSummary, LogEntry, LogLevel, LogQuery, RetentionConfig, SessionInfo, StorageStats,
 };
 use glide_sdk::chooser::Chosen;
 use glide_sdk::iced::widget::{self as iced_widget, column};
@@ -13,7 +13,7 @@ use glide_sdk::prelude::*;
 use glide_sdk::widget as ui;
 
 use crate::export::ExportSummary;
-use crate::ipc::{self, LogsSnapshot, PruneOutcome, RetentionSnapshot, StreamEvent};
+use crate::ipc::{self, LogsSnapshot, PruneOutcome, RetentionSnapshot, StreamEvent, TailFilter};
 
 const ALL_SESSIONS_LABEL: &str = "All sessions";
 const ALL_TARGETS_LABEL: &str = "All targets";
@@ -39,7 +39,7 @@ pub enum Message {
     SelectTab(Tab),
     Refresh,
     Stream(StreamEvent),
-    LogsLoaded(Result<LogsSnapshot, String>),
+    LogsLoaded(LogQuery, Result<LogsSnapshot, String>),
     SessionsLoaded(Result<(Vec<SessionInfo>, bool), String>),
     BundlesLoaded(Result<(Vec<CrashBundleSummary>, bool), String>),
     BundleDetailLoaded(String, Result<CrashBundleDetail, String>),
@@ -49,10 +49,12 @@ pub enum Message {
     SelectSession(String),
     SelectTarget(String),
     SearchChanged(String),
+    SearchSettled(String),
     ClearSearch,
     ToggleLiveFollow(bool),
     ToggleInspector,
     SelectLogEntry(usize),
+    LogsScrolled(f32),
     ClearLogsView,
     SelectBundle(String),
     ToggleBundleSection(BundleSection),
@@ -87,6 +89,9 @@ pub struct LogsApp {
 
     // Logs tab
     entries: Vec<LogEntry>,
+    pending: Vec<LogEntry>,
+    loaded_up_to: i64,
+    tail_filter: TailFilter,
     enabled_levels: [bool; 5],
     sessions: Vec<SessionInfo>,
     selected_session: Option<String>,
@@ -94,8 +99,9 @@ pub struct LogsApp {
     search: String,
     live_follow: bool,
     show_inspector: bool,
-    selected_entry: Option<usize>,
+    selected_entry: Option<LogEntry>,
     log_scroll_id: iced_widget::Id,
+    log_scroll: f32,
 
     // Crash bundles tab
     bundles: Vec<CrashBundleSummary>,
@@ -111,7 +117,7 @@ pub struct LogsApp {
 
 impl LogsApp {
     fn load_all(&mut self) -> Task<Message> {
-        Task::batch([self.load_logs_task(), load_sessions_task(), self.load_bundles_task(), load_retention_task()])
+        Task::batch([self.load_live_data(), self.load_bundles_task()])
     }
 }
 
@@ -123,13 +129,16 @@ impl App for LogsApp {
             tab: Tab::Logs,
             daemon_connected: false,
             from_daemon: false,
-            loading_logs: false,
+            loading_logs: true,
             loading_bundles: false,
             exporting: false,
             pruning: false,
             creating_bundle: false,
             saving_retention: false,
             entries: Vec::new(),
+            pending: Vec::new(),
+            loaded_up_to: 0,
+            tail_filter: TailFilter::default(),
             enabled_levels: [true, true, true, true, false],
             sessions: Vec::new(),
             selected_session: None,
@@ -139,6 +148,7 @@ impl App for LogsApp {
             show_inspector: true,
             selected_entry: None,
             log_scroll_id: iced_widget::Id::unique(),
+            log_scroll: 0.0,
             bundles: Vec::new(),
             selected_bundle_id: None,
             selected_bundle_detail: None,
@@ -148,7 +158,7 @@ impl App for LogsApp {
             stats: StorageStats::default(),
         };
 
-        let task = app.load_all();
+        let task = app.load_bundles_task();
         (app, task)
     }
 
@@ -170,16 +180,23 @@ impl App for LogsApp {
     fn update(&mut self, message: Message, shell: &mut Shell<Message>) -> Task<Message> {
         match message {
             Message::SelectTab(tab) => {
-                self.tab = tab;
+                let reopened = std::mem::replace(&mut self.tab, tab) != tab;
+                if tab != Tab::Logs {
+                    self.tail_filter.set(None);
+                }
                 match tab {
                     Tab::CrashBundles => return self.load_bundles_task(),
                     Tab::Retention => return load_retention_task(),
+                    Tab::Logs if reopened => {
+                        self.log_scroll = 0.0;
+                        return self.load_logs_task();
+                    }
                     Tab::Logs => {}
                 }
             }
             Message::Refresh => return self.load_all(),
             Message::Stream(event) => return self.on_stream(event),
-            Message::LogsLoaded(result) => return self.logs_loaded(result, shell),
+            Message::LogsLoaded(query, result) => return self.logs_loaded(&query, result, shell),
             Message::SessionsLoaded(result) => {
                 if let Ok((sessions, from_daemon)) = result {
                     self.sessions = sessions;
@@ -203,16 +220,26 @@ impl App for LogsApp {
                 self.selected_target = (choice != ALL_TARGETS_LABEL).then_some(choice);
                 return self.load_logs_task();
             }
-            Message::SearchChanged(value) => self.search = value,
-            Message::ClearSearch => self.search.clear(),
+            Message::SearchChanged(value) => return self.search_changed(value),
+            Message::SearchSettled(value) => {
+                if value == self.search {
+                    return self.load_logs_task();
+                }
+            }
+            Message::ClearSearch => {
+                self.search.clear();
+                return self.load_logs_task();
+            }
             Message::ToggleLiveFollow(on) => return self.set_live_follow(on),
             Message::ToggleInspector => self.show_inspector = !self.show_inspector,
             Message::SelectLogEntry(idx) => {
-                self.selected_entry = Some(idx);
+                self.selected_entry = self.entries.get(idx).cloned();
                 self.show_inspector = true;
             }
+            Message::LogsScrolled(offset) => self.log_scroll = offset,
             Message::ClearLogsView => {
                 self.entries.clear();
+                self.pending.clear();
                 self.selected_entry = None;
             }
             Message::SelectBundle(id) => return self.select_bundle(id),
@@ -340,7 +367,7 @@ impl App for LogsApp {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        Subscription::run(ipc::stream_logs).map(Message::Stream)
+        Subscription::run_with(self.tail_filter.clone(), ipc::stream_logs).map(Message::Stream)
     }
 }
 
@@ -356,7 +383,9 @@ fn background<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
     done: impl FnOnce(Result<T, String>) -> Message + Send + 'static,
 ) -> Task<Message> {
-    Task::perform(tokio::task::spawn_blocking(work), |res| done(res.unwrap_or_else(|err| Err(err.to_string()))))
+    Task::perform(async { tokio::task::spawn_blocking(work).await }, |res| {
+        done(res.unwrap_or_else(|err| Err(err.to_string())))
+    })
 }
 
 fn toast_error(shell: &mut Shell<Message>, uk: &str, en: &str, err: &impl std::fmt::Display) {

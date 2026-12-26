@@ -1,5 +1,7 @@
+use std::hash::{Hash, Hasher};
 use std::io::{BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use glide_log_ipc::{LogEntry, LogQuery, LogRequest, LogResponse, read_line_capped, socket_path};
@@ -18,18 +20,38 @@ pub enum StreamEvent {
     Entries(Vec<LogEntry>),
 }
 
-pub fn stream_logs() -> impl Stream<Item = StreamEvent> {
-    iced::stream::channel(128, async |mut output| {
+#[derive(Debug, Clone, Default)]
+pub struct TailFilter(Arc<Mutex<Option<LogQuery>>>);
+
+impl TailFilter {
+    pub fn set(&self, query: Option<LogQuery>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = query;
+    }
+
+    fn shows(&self, entry: &LogEntry) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|query| query.matches(entry))
+    }
+}
+
+impl Hash for TailFilter {
+    fn hash<H: Hasher>(&self, _state: &mut H) {}
+}
+
+pub fn stream_logs(filter: &TailFilter) -> impl Stream<Item = StreamEvent> + use<> {
+    let filter = filter.clone();
+    iced::stream::channel(128, async move |mut output| {
         let mut sender = output.clone();
         let _ = std::thread::Builder::new().name("glide-logs-tail".into()).spawn(move || {
+            let mut first_attempt = true;
             loop {
-                let was_connected = pump_tail(&mut sender);
+                let was_connected = pump_tail(&mut sender, &filter);
                 if sender.is_closed() {
                     return;
                 }
-                if was_connected {
+                if was_connected || first_attempt {
                     let _ = sender.try_send(StreamEvent::Disconnected);
                 }
+                first_attempt = false;
                 std::thread::sleep(RECONNECT_DELAY);
             }
         });
@@ -38,7 +60,7 @@ pub fn stream_logs() -> impl Stream<Item = StreamEvent> {
     })
 }
 
-fn pump_tail(sender: &mut Sender<StreamEvent>) -> bool {
+fn pump_tail(sender: &mut Sender<StreamEvent>, filter: &TailFilter) -> bool {
     let Some(path) = socket_path().filter(|p| p.exists()) else {
         return false;
     };
@@ -71,11 +93,11 @@ fn pump_tail(sender: &mut Sender<StreamEvent>) -> bool {
     if sender.try_send(StreamEvent::Connected).is_err() && sender.is_closed() {
         return true;
     }
-    pump_entries(sender, reader);
+    pump_entries(sender, reader, filter);
     true
 }
 
-fn pump_entries(sender: &mut Sender<StreamEvent>, mut reader: BufReader<UnixStream>) {
+fn pump_entries(sender: &mut Sender<StreamEvent>, mut reader: BufReader<UnixStream>, filter: &TailFilter) {
     let mut line = String::new();
     let mut batch = Vec::new();
     let mut flushed = Instant::now();
@@ -114,7 +136,9 @@ fn pump_entries(sender: &mut Sender<StreamEvent>, mut reader: BufReader<UnixStre
             }
             Err(_) => return,
         }
-        if let Ok(LogResponse::Entry { entry }) = serde_json::from_str::<LogResponse>(line.trim()) {
+        if let Ok(LogResponse::Entry { entry }) = serde_json::from_str::<LogResponse>(line.trim())
+            && filter.shows(&entry)
+        {
             batch.push(entry);
         }
         line.clear();
@@ -123,22 +147,27 @@ fn pump_entries(sender: &mut Sender<StreamEvent>, mut reader: BufReader<UnixStre
 
 #[cfg(test)]
 mod tests {
+    use glide_log_ipc::LogLevel;
+
     use super::*;
 
     #[test]
     fn a_burst_arrives_as_batches_and_an_unfinished_line_is_not_lost() {
-        let line = |message: &str| {
+        let at_level = |level: &str, message: &str| {
             let raw =
-                format!(r#"{{"ts_ms":0,"ts_iso":"","source":"","level":"INFO","target":"","message":"{message}"}}"#);
+                format!(r#"{{"ts_ms":0,"ts_iso":"","source":"","level":"{level}","target":"","message":"{message}"}}"#);
             let entry: LogEntry = serde_json::from_str(&raw).unwrap();
             serde_json::to_string(&LogResponse::Entry { entry }).unwrap() + "\n"
         };
+        let line = |message: &str| at_level("INFO", message);
         let (mut daemon, window) = UnixStream::pair().unwrap();
         let (mut sender, mut events) = iced::futures::channel::mpsc::channel(8);
-        let pump = std::thread::spawn(move || pump_entries(&mut sender, BufReader::new(window)));
+        let filter = TailFilter::default();
+        filter.set(Some(LogQuery { levels: vec![LogLevel::Info], ..LogQuery::default() }));
+        let pump = std::thread::spawn(move || pump_entries(&mut sender, BufReader::new(window), &filter));
         let last = line("last");
         let (head, tail) = last.split_at(10);
-        daemon.write_all((line("one") + &line("two") + head).as_bytes()).unwrap();
+        daemon.write_all((line("one") + &at_level("TRACE", "hidden") + &line("two") + head).as_bytes()).unwrap();
         std::thread::sleep(BATCH_TIME * 3);
         daemon.write_all(tail.as_bytes()).unwrap();
         drop(daemon);

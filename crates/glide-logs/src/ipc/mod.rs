@@ -13,7 +13,7 @@ use glide_log_ipc::{
 use disk_bundles::{read_bundle_detail_from_dirs, scan_bundles_in_dirs};
 use disk_logs::read_logs_from_dir;
 use disk_retention::{compute_stats_fallback, read_retention_fallback, write_retention_fallback};
-pub use stream::{StreamEvent, stream_logs};
+pub use stream::{StreamEvent, TailFilter, stream_logs};
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(4);
 const FALLBACK_MAX_BUNDLE_FILE_BYTES: usize = 256 * 1024;
@@ -53,7 +53,9 @@ fn rpc(request: &LogRequest) -> Result<LogResponse, String> {
 
 #[must_use]
 pub fn fetch_logs(query: &LogQuery) -> LogsSnapshot {
-    if let Ok(LogResponse::Logs { entries, .. }) = rpc(&LogRequest::QueryLogs { query: query.clone() }) {
+    let newest = LogQuery { newest_first: true, ..query.clone() };
+    if let Ok(LogResponse::Logs { mut entries, .. }) = rpc(&LogRequest::QueryLogs { query: newest }) {
+        entries.reverse();
         return LogsSnapshot { entries, from_daemon: true };
     }
     let Some(dir) = state_dir() else {
